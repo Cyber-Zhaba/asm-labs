@@ -31,8 +31,8 @@
 .data
   MAXLEN equ 20
   base   db  10
-  buf1   db  MAXLEN+2,  ?, MAXLEN+2 dup(?)
-  buf2   db  MAXLEN+2,  ?, MAXLEN+2 dup(?)
+  buf1   db  MAXLEN+3,  ?, MAXLEN+3 dup(?)
+  buf2   db  MAXLEN+3,  ?, MAXLEN+3 dup(?)
   num1   db  MAXLEN     dup(0)       ; цифры, младшая первой
   num2   db  MAXLEN     dup(0)
   sign1  db  0                       ; 0 плюс, 1 минус

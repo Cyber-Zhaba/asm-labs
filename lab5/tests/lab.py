@@ -7,7 +7,8 @@ from pathlib import Path
 
 SOURCE = Path(os.environ.get("LAB_ASM", Path(__file__).resolve().parent.parent / "lab.asm"))
 MAXLEN = int(re.search(r"MAXLEN\s+equ\s+(\d+)", SOURCE.read_text()).group(1))
-BUFCHARS = MAXLEN + 1  # 0Ah хранит не больше (размер буфера - 1) символов, остальное отбрасывает
+# 0Ah хранит не больше (размер буфера - 1) символов, остальное отбрасывает
+BUFCHARS = MAXLEN + int(re.search(r"buf1\s+db\s+MAXLEN\+(\d+)", SOURCE.read_text()).group(1)) - 1
 BAD = "BAD"
 
 
