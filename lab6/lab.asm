@@ -24,6 +24,11 @@
 ;   4. Страничная адресация
 ;   5. Защищённый режим: главная часть
 ;   6. Реальный режим: старт и переход
+;      6.1 Экран
+;      6.2 Линейные адреса
+;      6.3 Линия A20
+;      6.4 Запрет прерываний
+;      6.5 Старт и переход
 ;
 ; Выполнение начинается в главе 6 (метка start), переключает процессор
 ; в защищённый режим и прыгает в главу 5. Конец - вечный цикл в главе 5.
@@ -87,22 +92,6 @@ PM_DATA segment para public 'DATA' use32
 ; =============
 ; == 1.2 GDT ==
 ; =============
-
-; Селектор = номер записи * 8.
-;
-; | # | Селектор | Что                                |
-; |---|----------|------------------------------------|
-; | 0 | 00h      | нулевой, обязателен                |
-; | 1 | 08h      | код, база 0, 4 ГБ                  |
-; | 2 | 10h      | данные, база 0, 4 ГБ               |
-; | 3 | 18h      | данные, база 2000h (номер 2), 4 КБ |
-; | 4 | 20h      | некорректный: L = 1, лимит 2       |
-; | 5 | 28h      | системный: 32-битный TSS           |
-; | 6 | 30h      | данные: наш PM_DATA, база - при    |
-; |   |          | исполнении (глава 6), 64 КБ        |
-;
-; После перехода: CS = 08h, ES = 10h (вся память), DS = SS = 30h
-; (наши переменные: offset X снова работает, базу прибавит процессор).
 
 GDT label byte
   NULL_descr db 8 dup(0)
@@ -176,7 +165,6 @@ GDTR dw GDT_size-1
   C_HEAD    equ 07h
   C_BAD     equ 0Ch
 
-; Колонки таблицы (столбец, с которого начинается поле)
   X_IDX     equ 1
   X_SEL     equ 4
   X_BASE    equ 9
@@ -210,7 +198,6 @@ GDTR dw GDT_size-1
   s_bad_l   db ' L=1', 0
   s_bad_t   db ' type', 0
 
-; GDTR, прочитанный из процессора командой sgdt
   gdtr_now  dw ?
             dd ?
 
@@ -218,7 +205,6 @@ GDTR dw GDT_size-1
 ; == 1.6 Стек защищённого режима ==
 ; =================================
 
-; SS = 30h, растёт вниз от pm_stack_top
   pm_stack     db 400h dup(?)
   pm_stack_top label dword
 
@@ -230,9 +216,6 @@ PM_CODE segment para public 'CODE' use32
 ; ===========================
 ; == 2. Разбор дескриптора ==
 ; ===========================
-
-; ESI = линейный адрес дескриптора, читаем через ES (база 0).
-; Результат - в карточку (DS).
 
 ; ==============
 ; == 2.1 База ==
@@ -385,6 +368,8 @@ decode endp
 ; == 3. Вывод на экран ==
 ; =======================
 
+; Экран - 80 x 25 клеток, каждая 2 байта: символ, цвет.
+
 ; =================
 ; == 3.1 Позиция ==
 ; =================
@@ -411,7 +396,6 @@ goto endp
 ; == 3.2 Символ ==
 ; ================
 
-; AL = символ -> клетка EDI цветом color, EDI на следующую
 putc proc
   push ax
 
@@ -427,7 +411,6 @@ putc endp
 ; == 3.3 Строка ==
 ; ================
 
-; SI -> строка с 0 в конце
 puts proc
   push ax
   push esi
@@ -445,7 +428,7 @@ ps_done:
   ret
 puts endp
 
-; PRINT строка  (SI сохраняется: в нём адрес дескриптора)
+; PRINT строка  (ESI сохраняется: в нём адрес дескриптора)
 PRINT macro STR
   push esi
   mov esi, offset STR
@@ -687,7 +670,12 @@ row_line endp
 ; == 3.7 Вся таблица ==
 ; =====================
 
-; Таблицу берём из процессора (sgdt), а не из своей переменной.
+;   ESI = база GDT, count = (лимит + 1) / 8
+;   для idx = 0 .. count-1:
+;     decode     - 8 байт по ESI -> карточка
+;     цвет       - colors[idx mod NCOLORS]
+;     row_line   - карточка -> строка экрана 3 + idx
+;     ESI += 8
 ; Строка 0 - GDTR, 2 - заголовок, 3 + i - запись i, после - легенда.
 ; Цвет записи i - colors[i mod NCOLORS].
 show_gdt proc
@@ -769,8 +757,11 @@ show_gdt endp
 ; | таблица страниц | PTAB    | запись i -> i * 1000h (первые 4 МБ) |
 ; | запись N        | PTAB+4N | -> 0B8000h (видеопамять)            |
 ;
-; Флаги записи 7 = P (есть) | R/W (запись) | U/S (пользователь).
-; После включения адреса N*1000h ... N*1000h+FFFh попадают на экран.
+; Пример: программа пишет по 20A0h (строка 1 экрана)
+;
+;   20A0h = 0000000000 | 0000000010 | 000010100000
+;           каталог 0    таблица 2    смещение 0A0h
+;
 
   N           equ 2
   PDIR        equ 100000h
@@ -823,9 +814,13 @@ paging endp
 ; == 5. Защищённый режим: главная часть ==
 ; ========================================
 
-; Сюда прыгает глава 6. CS = 08h уже загружен дальним jmp.
+; | Регистр | Селектор | Дескриптор           | Для чего                  |
+; |---------|----------|----------------------|---------------------------|
+; | CS      | 08h      | 1: код, база 0       | исполнять код             |
+; | DS, SS  | 30h      | 6: база = PM_DATA    | переменные (offset X)     |
+; | ES      | 10h      | 2: данные, база 0    | вся память: GDT, страницы |
+;
 pm_entry:
-; сегменты: наши данные и стек, вся память
   mov ax, SEL_DATA
   mov ds, ax
   mov ss, ax
@@ -846,36 +841,72 @@ PM_CODE ends
 ; == 6. Реальный режим: старт и переход ==
 ; ========================================
 
-; Здесь ещё работают DOS и BIOS. Готовим всё, что нельзя знать при
-; сборке (линейные адреса), и переключаемся.
-
 RM_CODE segment para public 'CODE' use16
   assume cs:RM_CODE, ds:PM_DATA, ss:RM_STACK
 
-start:
-  mov ax, PM_DATA
-  mov ds, ax
+; ===============
+; == 6.1 Экран ==
+; ===============
 
-; экран: текстовый режим 80x25, очистка
+; Текстовый режим 80x25, экран чистый
+clear_screen proc
+  push ax
+
   mov ax, 3
   int 10h
 
-; линейный адрес PM_DATA = сегмент * 16 -> база DESCR6 (байты 2, 3, 4, 7)
+  pop ax
+  ret
+clear_screen endp
+
+; =========================
+; == 6.2 Линейные адреса ==
+; =========================
+
+data_linear proc
   xor eax, eax
   mov ax, PM_DATA
   shl eax, 4
+  ret
+data_linear endp
+
+; База DESCR6 = PM_DATA (байты 2, 3, 4, 7)
+set_data_base proc
+  push eax
+  push ebx
+
+  call data_linear
   mov word ptr DESCR6+2, ax
   mov ebx, eax
   shr ebx, 16
   mov byte ptr DESCR6+4, bl
   mov byte ptr DESCR6+7, bh
 
-; GDTR = линейный адрес PM_DATA + offset GDT
-  mov ebx, offset GDT
-  add ebx, eax
-  mov dword ptr GDTR+2, ebx
+  pop ebx
+  pop eax
+  ret
+set_data_base endp
 
-; точка входа = линейный адрес PM_CODE + offset pm_entry -> операнд jmp
+; GDTR = PM_DATA + offset GDT
+set_gdtr proc
+  push eax
+  push ebx
+
+  call data_linear
+  mov ebx, offset GDT
+  add eax, ebx
+  mov dword ptr GDTR+2, eax
+
+  pop ebx
+  pop eax
+  ret
+set_gdtr endp
+
+; Операнд дальнего jmp = PM_CODE * 16 + offset pm_entry
+set_entry proc
+  push eax
+  push ebx
+
   xor eax, eax
   mov ax, PM_CODE
   shl eax, 4
@@ -883,25 +914,66 @@ start:
   add eax, ebx
   mov dword ptr cs:entry_off, eax
 
-; линия A20: адреса от 1 МБ (каталог страниц) не заворачиваются в 0
+  pop ebx
+  pop eax
+  ret
+set_entry endp
+
+; ===================
+; == 6.3 Линия A20 ==
+; ===================
+
+; Без неё адреса от 1 МБ (каталог страниц) заворачиваются в 0
+enable_a20 proc
+  push ax
+
   in al, 92h
   or al, 2
   out 92h, al
 
-  lgdt fword ptr GDTR
+  pop ax
+  ret
+enable_a20 endp
 
-; прерывания: в защищённом режиме обработчиков нет
+; ===========================
+; == 6.4 Запрет прерываний ==
+; ===========================
+
+; cli - маскируемые,
+; бит 7 порта 70h - немаскируемое (NMI)
+disable_ints proc
+  push ax
+
   cli
   in al, 70h
   or al, 80h
   out 70h, al
 
-; CR0.PE = 1
+  pop ax
+  ret
+disable_ints endp
+
+; =========================
+; == 6.5 Старт и переход ==
+; =========================
+
+start:
+  mov ax, PM_DATA
+  mov ds, ax
+
+  call clear_screen
+  call set_data_base
+  call set_gdtr
+  call set_entry
+  call enable_a20
+  lgdt fword ptr GDTR
+  call disable_ints
+
+; CR0.PE = 1 и сразу дальний jmp 08h:pm_entry
   mov eax, cr0
   or al, 1
   mov cr0, eax
 
-; дальний jmp 08h:entry_off - единственный способ загрузить CS
   db 66h, 0EAh
 entry_off dd ?
   dw SEL_CODE
