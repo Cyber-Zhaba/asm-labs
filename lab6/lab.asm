@@ -1,46 +1,4 @@
 ; Лаба 6. Защищённый режим
-;
-;   1. Данные
-;      1.1 Устройство дескриптора
-;      1.2 GDT
-;      1.3 GDTR
-;      1.4 Карточка дескриптора
-;      1.5 Экран и строки
-;      1.6 Стек защищённого режима
-;   2. Разбор дескриптора
-;      2.1 База
-;      2.2 Размер
-;      2.3 Права и флаги
-;      2.4 Проверка на корректность
-;      2.5 Разбор целиком
-;   3. Вывод на экран
-;      3.1 Позиция
-;      3.2 Символ
-;      3.3 Строка
-;      3.4 Числа в hex
-;      3.5 Тип и права
-;      3.6 Строка таблицы
-;      3.7 Вся таблица
-;   4. Страничная адресация
-;   5. Защищённый режим: главная часть
-;   6. Реальный режим: старт и переход
-;      6.1 Экран
-;      6.2 Линейные адреса
-;      6.3 Линия A20
-;      6.4 Запрет прерываний
-;      6.5 Старт и переход
-;
-; Выполнение начинается в главе 6 (метка start), переключает процессор
-; в защищённый режим и прыгает в главу 5. Конец - вечный цикл в главе 5.
-;
-; Сегменты:
-;
-; | Сегмент  | Разрядность | Что внутри                         |
-; |----------|-------------|------------------------------------|
-; | PM_DATA  | 32          | глава 1: таблицы, переменные, стек |
-; | PM_CODE  | 32          | главы 2-5                          |
-; | RM_CODE  | 16          | глава 6                            |
-; | RM_STACK | 16          | стек реального режима              |
 
 .386p
 
@@ -97,10 +55,11 @@ GDT label byte
   NULL_descr db 8 dup(0)
   CODE_descr db 0FFh, 0FFh, 00h,  00h,  00h, 9Ah, 0CFh, 00h
   DATA_descr db 0FFh, 0FFh, 00h,  00h,  00h, 92h, 0CFh, 00h
-  DESCR3     db 0FFh, 0Fh,  00h,  20h,  00h, 92h, 40h,  00h
-  DESCR4     db 02h,  00h,  0FFh, 0FFh, 00h, 92h, 0F0h, 00h
-  DESCR5     db 67h,  00h,  00h,  00h,  00h, 89h, 00h,  00h
+  DESCR3     db 0FFh, 7Fh,  00h,  00h,  00h, 52h, 8Ch,  10h
+  DESCR4     db 0FFh, 00h,  00h,  00h,  00h, 8Ah, 40h,  0C8h
+  DESCR5     db 02h,  00h,  0FFh, 0FFh, 00h, 81h, 00h,  00h
   DESCR6     db 0FFh, 0FFh, 00h,  00h,  00h, 92h, 40h,  00h
+  DESCR7     db 0FFh, 0Fh,  00h,  00h,  02h, 0F6h, 60h, 00h
 GDT_size equ $-GDT
 
   SEL_CODE  equ 08h
@@ -132,8 +91,10 @@ GDTR dw GDT_size-1
 ; | d_l       | db     | L                                  |
 ; | d_avl     | db     | AVL                                |
 ; | d_null    | db     | 1 - нулевой дескриптор             |
-; | d_bad     | db     | 0 - корректный, бит 0: L = 1,      |
-; |           |        | бит 1: запрещённый системный тип   |
+; | d_bad     | db     | 0 - корректный, иначе причины:     |
+; |           |        | бит 0: бит 21 (L) = 1              |
+; |           |        | бит 1: зарезервированный сист. тип |
+; |           |        | бит 2: TSS меньше минимума         |
 
   d_base    dd ?
   d_size    dd ?
@@ -160,7 +121,7 @@ GDTR dw GDT_size-1
   screen    dd 0
   row       db 0
   color     db 07h
-  colors    db 0Fh, 0Bh, 0Ah, 0Eh, 0Dh, 09h, 03h
+  colors    db 0Fh, 0Bh, 0Ah, 0Eh, 0Dh, 09h, 03h, 06h
   NCOLORS   equ $-colors
   C_HEAD    equ 07h
   C_BAD     equ 0Ch
@@ -172,10 +133,10 @@ GDTR dw GDT_size-1
   X_TYPE    equ 32
   X_ACC     equ 38
   X_P       equ 44
-  X_DPL     equ 47
-  X_AVL     equ 52
-  X_BITS    equ 57
-  X_NOTE    equ 63
+  X_DPL     equ 46
+  X_AVL     equ 50
+  X_BITS    equ 54
+  X_NOTE    equ 59
 
   idx       db 0
   count     db 0
@@ -185,18 +146,39 @@ GDTR dw GDT_size-1
   s_gdt     db 'GDT at ', 0
   s_limit   db 'h, limit ', 0
   s_count   db 'h, entries ', 0
-  s_head    db ' #  SEL  BASE       SIZE        TYPE  ACC   P  DPL  AVL  BITS', 0
+  s_head    db ' #  SEL  BASE       SIZE        TYPE  ACC   P DPL AVL BITS', 0
   s_legend  db ' ACC: X exec  R read  W write  C conforming  D expand-down  A accessed', 0
+  s_legend2 db ' INVALID: bit21 - reserved bit = 1, type - reserved system type,', 0
+  s_legend3 db '          size - TSS smaller than 2Ch (16-bit) / 68h (32-bit)', 0
   s_null    db 'NULL', 0
   s_code    db 'CODE', 0
   s_data    db 'DATA', 0
-  s_sys     db 'SYS', 0
-  s_noacc   db '----', 0
+  s_stack   db 'STACK', 0
   s_32      db '32', 0
   s_16      db '16', 0
   s_bad     db 'INVALID:', 0
-  s_bad_l   db ' L=1', 0
+  s_bad_l   db ' bit21', 0
   s_bad_t   db ' type', 0
+  s_bad_s   db ' size', 0
+
+; Системные типы (S = 0): название по номеру типа
+  s_t0      db 'RESERVED', 0
+  s_t1      db 'TSS16 free', 0
+  s_t2      db 'LDT', 0
+  s_t3      db 'TSS16 busy', 0
+  s_t4      db 'CALLGATE16', 0
+  s_t5      db 'TASK GATE', 0
+  s_t6      db 'INTGATE16', 0
+  s_t7      db 'TRAPGATE16', 0
+  s_t9      db 'TSS32 free', 0
+  s_tB      db 'TSS32 busy', 0
+  s_tC      db 'CALLGATE32', 0
+  s_tE      db 'INTGATE32', 0
+  s_tF      db 'TRAPGATE32', 0
+  sys_names dd offset s_t0, offset s_t1, offset s_t2, offset s_t3
+            dd offset s_t4, offset s_t5, offset s_t6, offset s_t7
+            dd offset s_t0, offset s_t9, offset s_t0, offset s_tB
+            dd offset s_tC, offset s_t0, offset s_tE, offset s_tF
 
   gdtr_now  dw ?
             dd ?
@@ -309,7 +291,6 @@ get_flags endp
 ; ==================================
 
 ; Нулевой (все 8 байт 0) - особый: d_null = 1, не ошибка.
-; Иначе в d_bad: бит 0 - L = 1, бит 1 - системный тип 0, 8, A, D.
 check proc
   push eax
   mov d_null, 0
@@ -333,7 +314,7 @@ ch_s:
   cmp d_s, 1
   je ch_done
 
-; системный: запрещённые типы
+; системный: зарезервированные типы
   mov al, d_type
   cmp al, 0
   je ch_bad
@@ -342,7 +323,33 @@ ch_s:
   cmp al, 0Ah
   je ch_bad
   cmp al, 0Dh
+  je ch_bad
+
+; TSS: минимальный размер по типу
+  cmp al, 1
+  je ch_tss16
+  cmp al, 3
+  je ch_tss16
+  cmp al, 9
+  je ch_tss32
+  cmp al, 0Bh
+  je ch_tss32
+  jmp ch_done
+
+ch_tss16:
+  mov eax, 2Ch
+  jmp ch_size
+ch_tss32:
+  mov eax, 68h
+
+; размер 4 ГБ (d_size_hi = 1) заведомо больше
+ch_size:
+  cmp d_size_hi, 0
   jne ch_done
+  cmp d_size, eax
+  jae ch_done
+  or d_bad, 4
+  jmp ch_done
 
 ch_bad:
   or d_bad, 2
@@ -501,7 +508,8 @@ hex8 endp
 ; == 3.5 Тип и права ==
 ; =====================
 
-; TYPE: CODE / DATA / SYS<тип>
+; TYPE: CODE / DATA / STACK (данные, растут вниз); у системного -
+; название из sys_names на месте TYPE и ACC.
 ; ACC - 4 позиции, буква или '-':
 ;
 ; | Позиция | Код      | Данные        |
@@ -530,17 +538,17 @@ endm
 
 type_acc proc
   push ax
+  push ebx
+  push esi
 
   AT X_TYPE
   cmp d_s, 1
   je ta_cd
 
-; системный
-  PRINT s_sys
-  mov al, d_type
-  call hex1
-  AT X_ACC
-  PRINT s_noacc
+; системный: название по номеру типа
+  movzx ebx, d_type
+  mov esi, sys_names[ebx*4]
+  call puts
   jmp ta_done
 
 ta_cd:
@@ -556,9 +564,15 @@ ta_cd:
   LETTER 4, 'C'
   jmp ta_acc
 
-; данные
+; данные или стек (E = 1)
 ta_data:
+  test d_type, 4
+  jnz ta_stack
   PRINT s_data
+  jmp ta_dacc
+ta_stack:
+  PRINT s_stack
+ta_dacc:
   AT X_ACC
   mov al, 'R'
   call putc
@@ -569,6 +583,8 @@ ta_acc:
   LETTER 1, 'A'
 
 ta_done:
+  pop esi
+  pop ebx
   pop ax
   ret
 type_acc endp
@@ -577,8 +593,8 @@ type_acc endp
 ; == 3.6 Строка таблицы ==
 ; ========================
 
-;  #  SEL  BASE       SIZE        TYPE  ACC   P  DPL  AVL  BITS
-;  1  08h  00000000h  100000000h  CODE  XR--  1  0    0    32
+; #  SEL  BASE       SIZE        TYPE  ACC   P DPL AVL BITS
+;  1  08h  00000000h  100000000h  CODE  XR--  1 0   0   32
 row_line proc
   push eax
 
@@ -626,14 +642,8 @@ rl_base:
   mov al, d_avl
   call hex1
 
-; разрядность - только у кода и данных
+; разрядность - по D/B, у системных тоже
   AT X_BITS
-  cmp d_s, 1
-  je rl_bits
-  mov al, '-'
-  call putc
-  jmp rl_bad
-rl_bits:
   cmp d_db, 1
   je rl_32
   PRINT s_16
@@ -655,8 +665,12 @@ rl_bad:
   PRINT s_bad_l
 rl_bad_t:
   test d_bad, 2
-  jz rl_bad_end
+  jz rl_bad_s
   PRINT s_bad_t
+rl_bad_s:
+  test d_bad, 4
+  jz rl_bad_end
+  PRINT s_bad_s
 rl_bad_end:
   pop ax
   mov color, al
@@ -738,6 +752,12 @@ sg_loop:
   add row, 2
   AT 0
   PRINT s_legend
+  inc row
+  AT 0
+  PRINT s_legend2
+  inc row
+  AT 0
+  PRINT s_legend3
 
   pop esi
   pop ebx
@@ -757,10 +777,6 @@ show_gdt endp
 ; | таблица страниц | PTAB    | запись i -> i * 1000h (первые 4 МБ) |
 ; | запись N        | PTAB+4N | -> 0B8000h (видеопамять)            |
 ;
-; Пример: программа пишет по 20A0h (строка 1 экрана)
-;
-;   20A0h = 0000000000 | 0000000010 | 000010100000
-;           каталог 0    таблица 2    смещение 0A0h
 ;
 
   N           equ 2
